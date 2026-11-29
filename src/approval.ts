@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, generateKeyPairSync, sign as ed25519Sign, type KeyObject } from "node:crypto";
 import type { ExtensionContext, ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { BridgeError } from "./bridge-client.ts";
-import { decodeDraft } from "./protocol.ts";
+import { decodeDraft, isPollOptions } from "./protocol.ts";
 import type { ApprovalController, ApprovalProof, ReviewedDraft, SendInput, SessionSigner } from "./types/approval.ts";
 import type { BridgeClient } from "./types/bridge.ts";
 
@@ -50,13 +50,13 @@ export function toSendInput(toolName: string, input: Record<string, unknown>): S
   const { approval: _ignored, ...args } = input;
   const keys = Object.keys(args).sort().join();
   if (kind === "text" && keys === "message,recipient" && typeof args.recipient === "string" && typeof args.message === "string") {
-    return { kind, recipient: args.recipient, message: args.message, media_id: "", options: [] };
+    return { kind, recipient: args.recipient, message: args.message, media_id: "" };
   }
-  if (kind === "poll" && keys === "options,question,recipient" && typeof args.recipient === "string" && typeof args.question === "string" && Array.isArray(args.options) && args.options.every((o) => typeof o === "string")) {
-    return { kind, recipient: args.recipient, message: args.question, media_id: "", options: args.options as string[] };
+  if (kind === "poll" && keys === "options,question,recipient" && typeof args.recipient === "string" && typeof args.question === "string" && isPollOptions(args.options)) {
+    return { kind, recipient: args.recipient, message: args.question, media_id: "", options: args.options };
   }
   if ((kind === "file" || kind === "voice") && keys === "media_id,recipient" && typeof args.recipient === "string" && typeof args.media_id === "string") {
-    return { kind, recipient: args.recipient, message: "", media_id: args.media_id, options: [] };
+    return { kind, recipient: args.recipient, message: "", media_id: args.media_id };
   }
   return undefined;
 }
@@ -69,8 +69,11 @@ function block(reason: string): ToolCallEventResult {
   return { block: true, reason };
 }
 
-function bridgeFailure(error: unknown): string {
+function bridgeFailure(error: unknown, kind: SendInput["kind"]): string {
   const code = error instanceof BridgeError ? error.code : "";
+  if (kind === "poll" && (code === "invalid_request" || code === "unsupported_kind")) {
+    return `The WhatsApp bridge rejected this poll. Polls require a poll-capable bridge and valid poll content. ${NOT_SENT} Do not send it as a text message instead.`;
+  }
   switch (code) {
     case "not_paired":
       return `This Pi session is not paired with the WhatsApp bridge, so it cannot approve messages; the user can run /whatsapp-pair. ${NOT_SENT}`;
@@ -96,7 +99,7 @@ function bridgeFailure(error: unknown): string {
 }
 
 /**
- * Gates the three outgoing WhatsApp tools: each call gets its own bridge draft,
+ * Gates outgoing WhatsApp tools: each call gets its own bridge draft,
  * a full review by the user and, only after approval, a single-use signed proof.
  * The bridge verifies the proof; this hook only collects the user's decision.
  */
@@ -142,6 +145,7 @@ export function createApprovalController(
       try {
         const draft = decodeDraft(await prepare(sendInput, turn, ctx), signer, now());
         draftID = draft.payload.draft_id;
+        if (draft.payload.kind !== sendInput.kind) throw new BridgeError("unsupported_kind");
         const signal = AbortSignal.any([turn, AbortSignal.timeout((draft.payload.expires_at - now()) * 1000)]);
         const preview = draft.payload.attachment ? await client.preview(draftID, signal) : undefined;
         const approved = await review(ctx, draft, signal, preview);
@@ -153,7 +157,7 @@ export function createApprovalController(
         return undefined;
       } catch (error) {
         await cancelDraft(draftID);
-        return block(bridgeFailure(error));
+        return block(bridgeFailure(error, sendInput.kind));
       } finally {
         active = undefined;
       }

@@ -95,6 +95,23 @@ test("cancel is the default and approval needs a deliberate choice", async () =>
   assert.equal(await escaped.result, false);
 });
 
+test("shows the poll recipient, question and every option, with Cancel selected by default", async () => {
+  const draft = draftWith({ kind: "poll", message: "Which day works?", options: ["Tuesday", "Wednesday", "Thursday"] });
+  const cancelled = startReview(draft);
+  const screen = cancelled.view().render(80).join("\n");
+  for (const text of ["Send this poll to: 12025550123@s.whatsapp.net", "Which day works?", "1. Tuesday", "2. Wednesday", "3. Thursday", "[Cancel]"]) {
+    assert.ok(screen.includes(text), text);
+  }
+  cancelled.view().handleInput(KEYS.enter);
+  assert.equal(await cancelled.result, false);
+
+  const approved = startReview(draft);
+  approved.view().render(80);
+  approved.view().handleInput(KEYS.tab);
+  approved.view().handleInput(KEYS.enter);
+  assert.equal(await approved.result, true);
+});
+
 test("approval stays disabled until the end of the content was shown", async () => {
   const long = Array.from({ length: 200 }, (_, i) => `line ${i}`).join("\n");
   const review = startReview(draftWith({ message: long }), { rows: 12 });

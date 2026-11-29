@@ -54,8 +54,10 @@ function parsePayload(bytes: Buffer): ApprovalPayload {
   } catch {
     fail("payload is not UTF-8 JSON");
   }
-  if (!hasExactKeys(value, ["attachment", "draft_id", "expires_at", "kind", "message", "options", "recipient_jid", "version"])) fail("unexpected payload fields");
-  const p = value as Record<string, unknown>;
+  const poll = typeof value === "object" && value !== null && "kind" in value && value.kind === "poll";
+  const keys = ["attachment", "draft_id", "expires_at", "kind", "message", ...(poll ? ["options"] : []), "recipient_jid", "version"];
+  if (!hasExactKeys(value, keys)) fail("unexpected payload fields");
+  const p = value;
   const valid =
     p.version === 1 &&
     typeof p.draft_id === "string" && HEX32.test(p.draft_id) &&
@@ -63,19 +65,18 @@ function parsePayload(bytes: Buffer): ApprovalPayload {
     typeof p.message === "string" && Buffer.byteLength(p.message) <= MAX_MESSAGE_BYTES &&
     Number.isSafeInteger(p.expires_at) &&
     KINDS.includes(p.kind as SendKind) &&
-    (p.kind === "poll" ? isPoll(p) : p.options === null);
+    (!poll || isPollOptions(p.options)) &&
+    (!poll || Buffer.byteLength(p.message) <= POLL_QUESTION_BYTES);
   if (!valid) fail("payload values");
   const noAttachment = p.attachment === null && p.message !== "";
   if (p.kind === "text" || p.kind === "poll" ? !noAttachment : !isAttachment(p.attachment)) fail("payload kind and attachment");
   return p as ApprovalPayload;
 }
 
-/** A poll: a short question in `message` and 2-12 distinct, short options. */
-function isPoll(p: Record<string, unknown>): boolean {
-  const options = p.options;
-  if (Buffer.byteLength(p.message as string) > POLL_QUESTION_BYTES) return false;
+/** Poll options are distinct, short, single-line strings. */
+export function isPollOptions(options: unknown): options is string[] {
   if (!Array.isArray(options) || options.length < POLL_MIN_OPTIONS || options.length > POLL_MAX_OPTIONS) return false;
-  if (!options.every((o) => typeof o === "string" && o !== "" && Buffer.byteLength(o) <= POLL_OPTION_BYTES)) return false;
+  if (!Array.from(options).every((o) => typeof o === "string" && o !== "" && !/[\r\n]/.test(o) && Buffer.byteLength(o) <= POLL_OPTION_BYTES)) return false;
   return new Set(options.map((o: string) => o.trim().toLowerCase())).size === options.length;
 }
 

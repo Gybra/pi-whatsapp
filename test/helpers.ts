@@ -12,6 +12,7 @@ export function keyFromSeed(seedHex: string): KeyObject {
 type Fixture = {
   now: number;
   public_key_b64: string;
+  input: { kind: "file"; recipient: string; message: string; media_id: string };
   approver_id: string;
   media_b64: string;
   draft_id: string;
@@ -53,7 +54,6 @@ export function textPayload(overrides: Record<string, unknown> = {}) {
     recipient_jid: "12025550123@s.whatsapp.net",
     message: "hello",
     kind: "text",
-    options: null,
     attachment: null,
     expires_at: 2_000_000_000,
     ...overrides,

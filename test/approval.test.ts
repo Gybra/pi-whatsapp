@@ -19,8 +19,8 @@ function fakeClient(signer: SessionSigner, overrides: Partial<BridgeClient> = {}
     async prepare(input) {
       calls.prepare.push(input);
       const draft_id = (++counter).toString(16).padStart(32, "0");
-      const attachment = input.kind === "text" ? null : { id: input.media_id, name: input.media_id, mime: "application/pdf", size: 3, sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81" };
-      const payload = { version: 1, draft_id, recipient_jid: `${input.recipient}@s.whatsapp.net`, message: input.message, kind: input.kind, options: input.kind === "poll" ? input.options : null, attachment, expires_at: NOW + 120 };
+      const attachment = input.kind === "text" || input.kind === "poll" ? null : { id: input.media_id, name: input.media_id, mime: "application/pdf", size: 3, sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81" };
+      const payload = { version: 1, draft_id, recipient_jid: `${input.recipient}@s.whatsapp.net`, message: input.message, kind: input.kind, ...(input.kind === "poll" ? { options: input.options } : {}), attachment, expires_at: NOW + 120 };
       return wireFor(payload, signer.publicKeyB64);
     },
     async cancel(id) {
@@ -63,10 +63,10 @@ function verifyProof(signer: SessionSigner, draft: ReviewedDraft, signatureB64: 
 
 test("maps exactly the four outgoing tools to send inputs", () => {
   assert.equal(isOutgoingWhatsAppCall({ toolName: "mcp__whatsapp__list_chats" }), false);
-  assert.deepEqual(toSendInput("mcp__whatsapp__send_message", { recipient: "1", message: "hi" }), { kind: "text", recipient: "1", message: "hi", media_id: "", options: [] });
+  assert.deepEqual(toSendInput("mcp__whatsapp__send_message", { recipient: "1", message: "hi" }), { kind: "text", recipient: "1", message: "hi", media_id: "" });
   assert.deepEqual(toSendInput("mcp__whatsapp__send_poll", { recipient: "1", question: "Which?", options: ["Yes", "No"] }), { kind: "poll", recipient: "1", message: "Which?", media_id: "", options: ["Yes", "No"] });
-  assert.deepEqual(toSendInput("mcp__whatsapp__send_file", { recipient: "1", media_id: "a.pdf" }), { kind: "file", recipient: "1", message: "", media_id: "a.pdf", options: [] });
-  assert.deepEqual(toSendInput("mcp__whatsapp__send_audio_message", { recipient: "1", media_id: "v.ogg", approval: {} }), { kind: "voice", recipient: "1", message: "", media_id: "v.ogg", options: [] });
+  assert.deepEqual(toSendInput("mcp__whatsapp__send_file", { recipient: "1", media_id: "a.pdf" }), { kind: "file", recipient: "1", message: "", media_id: "a.pdf" });
+  assert.deepEqual(toSendInput("mcp__whatsapp__send_audio_message", { recipient: "1", media_id: "v.ogg", approval: {} }), { kind: "voice", recipient: "1", message: "", media_id: "v.ogg" });
   for (const bad of [{ recipient: "1", media_path: "/etc/passwd" }, { recipient: "1" }, { recipient: 1, media_id: "a" }, { recipient: "1", media_id: "a", caption: "x" }]) {
     assert.equal(toSendInput("mcp__whatsapp__send_file", bad), undefined, JSON.stringify(bad));
   }
@@ -75,6 +75,8 @@ test("maps exactly the four outgoing tools to send inputs", () => {
     { recipient: "1", question: "Which?" },
     { recipient: "1", question: "Which?", options: "Yes" },
     { recipient: "1", question: "Which?", options: ["Yes", 2] },
+    { recipient: "1", question: "Which?", options: ["Yes", "No\rthanks"] },
+    { recipient: "1", question: "Which?", options: ["Yes", "No\nthanks"] },
     { recipient: "1", question: "Which?", options: ["Yes", "No"], caption: "x" },
   ]) {
     assert.equal(toSendInput("mcp__whatsapp__send_poll", bad), undefined, JSON.stringify(bad));
@@ -94,6 +96,7 @@ test("adds a proof for the reviewed draft only after approval", async () => {
     ["mcp__whatsapp__send_message", { recipient: "12025550123", message: "hi" }],
     ["mcp__whatsapp__send_file", { recipient: "12025550123", media_id: "a.pdf" }],
     ["mcp__whatsapp__send_audio_message", { recipient: "12025550123", media_id: "v.ogg" }],
+    ["mcp__whatsapp__send_poll", { recipient: "12025550123", question: "Which?", options: ["Yes", "No"] }],
   ] as const) {
     const { signer, controller, reviews } = setup();
     const event = sendEvent({ ...input, approval: { draft_id: "f".repeat(32), signature_b64: "forged" } }, toolName, "codemode-1");
@@ -102,7 +105,8 @@ test("adds a proof for the reviewed draft only after approval", async () => {
     assert.equal(proof.draft_id, reviews[0].draft.payload.draft_id, "the model-supplied proof is replaced");
     assert.ok(verifyProof(signer, reviews[0].draft, proof.signature_b64));
     assert.deepEqual({ ...event.input, approval: undefined }, { ...input, approval: undefined }, "reviewed arguments are not rewritten");
-    if (toolName !== "mcp__whatsapp__send_message") assert.deepEqual(reviews[0].preview, Uint8Array.from([1, 2, 3]));
+    if ("media_id" in input) assert.deepEqual(reviews[0].preview, Uint8Array.from([1, 2, 3]));
+    else assert.equal(reviews[0].preview, undefined);
   }
 });
 
@@ -114,6 +118,21 @@ test("blocks and cancels the draft when the user declines", async () => {
   assert.match(result?.reason ?? "", /declined.*not sent/i);
   assert.equal(event.input.approval, undefined);
   assert.equal(calls.cancel.length, 1);
+});
+
+test("a pending or declined poll review never yields an approval proof", async () => {
+  let decide!: (approved: boolean) => void;
+  const decision = new Promise<boolean>((resolve) => { decide = resolve; });
+  const { controller, calls, reviews } = setup({ review: () => decision });
+  const event = sendEvent({ recipient: "1", question: "Which?", options: ["Yes", "No"], approval: {} }, "mcp__whatsapp__send_poll");
+  const pending = controller.handle(event as never, tuiCtx());
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reviews.length, 1);
+  assert.equal(Object.hasOwn(event.input, "approval"), false);
+  decide(false);
+  assert.equal((await pending)?.block, true);
+  assert.equal(Object.hasOwn(event.input, "approval"), false);
+  assert.deepEqual(calls.cancel, [reviews[0].draft.payload.draft_id]);
 });
 
 test("blocks without an interactive TUI, before contacting the bridge", async () => {
@@ -227,10 +246,23 @@ test("explains bridge failures without retrying", async () => {
   }
 });
 
+test("rejects a text draft offered in response to a poll request", async () => {
+  const { signer, controller, reviews, calls } = setup({
+    client: { prepare: async (input) => wireFor({ version: 1, draft_id: "1".repeat(32), recipient_jid: "x@s.whatsapp.net", message: input.message, kind: "text", attachment: null, expires_at: NOW + 120 }, signer.publicKeyB64) },
+  });
+  const event = sendEvent({ recipient: "1", question: "Which?", options: ["Yes", "No"], approval: {} }, "mcp__whatsapp__send_poll");
+  const result = await controller.handle(event as never, tuiCtx());
+  assert.equal(result?.block, true);
+  assert.match(result?.reason ?? "", /poll-capable bridge.*do not send it as a text message/i);
+  assert.equal(event.input.approval, undefined);
+  assert.equal(reviews.length, 0);
+  assert.deepEqual(calls.cancel, ["1".repeat(32)]);
+});
+
 test("rejects a draft that is not bound to this session's key", async () => {
   const other = createSessionSigner();
   const { controller, reviews } = setup({
-    client: { prepare: async (input) => wireFor({ version: 1, draft_id: "1".repeat(32), recipient_jid: "x@s.whatsapp.net", message: input.message, kind: "text", options: null, attachment: null, expires_at: NOW + 120 }, other.publicKeyB64) },
+    client: { prepare: async (input) => wireFor({ version: 1, draft_id: "1".repeat(32), recipient_jid: "x@s.whatsapp.net", message: input.message, kind: "text", attachment: null, expires_at: NOW + 120 }, other.publicKeyB64) },
   });
   assert.equal((await controller.handle(sendEvent({ recipient: "12025550123", message: "hi" }) as never, tuiCtx()))?.block, true);
   assert.equal(reviews.length, 0);
