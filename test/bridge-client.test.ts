@@ -3,7 +3,10 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
+import { createApprovalController, createProof, createSessionSigner, toSendInput } from "../src/approval.ts";
 import { BridgeError, createBridgeClient } from "../src/bridge-client.ts";
+import { decodeDraft } from "../src/protocol.ts";
+import { fixture, fixtureWire, keyFromSeed, RFC_TEST_SEED, wireFor } from "./helpers.ts";
 
 const TOKEN = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
 const INPUT = { kind: "text", recipient: "12025550123", message: "hi", media_id: "" } as const;
@@ -43,6 +46,92 @@ test("authenticates to the fixed loopback address and posts the exact input", as
     assert.equal(seen.headers.authorization, `Bearer ${Buffer.from(TOKEN).toString("hex")}`);
     assert.equal(seen.headers["content-type"], "application/json");
     assert.deepEqual(JSON.parse(seen.body), INPUT);
+  } finally {
+    bridge.close();
+  }
+});
+
+// Model the two bridge schemas independently of the extension. Legacy rejects unknown keys.
+function strictDraftBridge(pollCapable: boolean) {
+  return fakeBridge((_req, res, seen) => {
+    const input = JSON.parse(seen.body);
+    const poll = input.kind === "poll";
+    const expectedKeys = poll ? "kind,media_id,message,options,recipient" : "kind,media_id,message,recipient";
+    if (seen.method !== "POST" || seen.url !== "/api/drafts" || Object.keys(input).sort().join() !== expectedKeys ||
+        (poll ? !pollCapable || !Array.isArray(input.options) : !["text", "file", "voice"].includes(input.kind)) ||
+        ![input.media_id, input.message, input.recipient].every((value) => typeof value === "string")) {
+      return json(res, 400, { error: "invalid_request" });
+    }
+    const legacyPayload = JSON.parse(Buffer.from(fixture.payload_b64, "base64").toString("utf8"));
+    const payload = {
+      ...legacyPayload,
+      kind: input.kind,
+      recipient_jid: `${input.recipient}@s.whatsapp.net`,
+      message: input.message,
+      attachment: input.kind === "file" || input.kind === "voice" ? { ...legacyPayload.attachment, id: input.media_id, name: input.media_id } : null,
+      ...(poll ? { options: input.options } : {}),
+    };
+    json(res, 201, wireFor(payload, fixture.public_key_b64));
+  });
+}
+
+const fixtureSigner = () => createSessionSigner(keyFromSeed(RFC_TEST_SEED));
+
+test("poll-capable extension prepares nonpoll sends against a strict legacy bridge", async () => {
+  const bridge = await strictDraftBridge(false);
+  const signer = fixtureSigner();
+  try {
+    for (const [tool, args, kind] of [
+      ["send_message", { recipient: "1", message: "Hi" }, "text"],
+      ["send_file", { recipient: "1", media_id: "a.pdf" }, "file"],
+      ["send_audio_message", { recipient: "1", media_id: "a.ogg" }, "voice"],
+    ] as const) {
+      const input = toSendInput(`mcp__whatsapp__${tool}`, args);
+      assert.ok(input);
+      const draft = decodeDraft(await bridge.client.prepare(input, AbortSignal.timeout(5000)), signer, fixture.now);
+      assert.equal(draft.payload.kind, kind);
+      assert.equal(Object.hasOwn(draft.payload, "options"), false);
+    }
+  } finally {
+    bridge.close();
+  }
+});
+
+test("a poll-capable bridge preserves the exact legacy signed schema for legacy requests", async () => {
+  const bridge = await strictDraftBridge(true);
+  try {
+    // The upstream fixture captures a request from the legacy v1 contract.
+    const response = await bridge.client.prepare(fixture.input, AbortSignal.timeout(5000)) as ReturnType<typeof fixtureWire>;
+    const payload = JSON.parse(Buffer.from(response.payload_b64, "base64").toString("utf8"));
+    // Upstream's old decoder requires these exact fields, not even options: null.
+    assert.deepEqual(Object.keys(payload).sort(), ["attachment", "draft_id", "expires_at", "kind", "message", "recipient_jid", "version"]);
+    assert.deepEqual(payload, JSON.parse(Buffer.from(fixture.payload_b64, "base64").toString("utf8")));
+    const signer = fixtureSigner();
+    const draft = decodeDraft(response, signer, fixture.now);
+    assert.equal(createProof(draft, signer, fixture.now).draft_id, fixture.draft_id);
+
+    const pollInput = toSendInput("mcp__whatsapp__send_poll", { recipient: "1", question: "Which?", options: ["Yes", "No"] });
+    assert.ok(pollInput);
+    const poll = decodeDraft(await bridge.client.prepare(pollInput, AbortSignal.timeout(5000)), signer, fixture.now);
+    assert.deepEqual(poll.payload.options, ["Yes", "No"]);
+    assert.deepEqual(JSON.parse(bridge.requests[1].body).options, ["Yes", "No"]);
+  } finally {
+    bridge.close();
+  }
+});
+
+test("a strict legacy bridge refuses a poll with no review, proof or text fallback", async () => {
+  const bridge = await strictDraftBridge(false);
+  let reviews = 0;
+  const controller = createApprovalController(bridge.client, fixtureSigner(), async () => { reviews++; return true; }, () => fixture.now);
+  const event = { toolName: "mcp__whatsapp__send_poll", input: { recipient: "1", question: "Which?", options: ["Yes", "No"], approval: {} } };
+  try {
+    const result = await controller.handle(event as never, { mode: "tui", hasUI: true } as never);
+    assert.equal(result?.block, true);
+    assert.match(result?.reason ?? "", /poll-capable bridge.*nothing was sent.*do not send it as a text message/i);
+    assert.equal(reviews, 0);
+    assert.equal(Object.hasOwn(event.input, "approval"), false);
+    assert.deepEqual(bridge.requests.map(({ body }) => JSON.parse(body)), [{ kind: "poll", recipient: "1", message: "Which?", media_id: "", options: ["Yes", "No"] }]);
   } finally {
     bridge.close();
   }

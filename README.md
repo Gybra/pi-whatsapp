@@ -19,14 +19,16 @@ It needs the [whatsapp-mcp](https://github.com/Gybra/whatsapp-mcp) bridge, which
 - The **whatsapp-mcp bridge** (a separate Go program) connects to your WhatsApp account and serves the WhatsApp tools to Pi over MCP. It refuses to send anything without a signed approval for that exact message.
 - **This extension** shows you each outgoing message in full before it is sent. Choosing *Approve and send* signs that one message with a key that exists only in this Pi process.
 
-Reading and searching need no approval. Every text, file or voice message does, one at a time:
+Reading and searching need no approval. Every text, file, voice message or poll does, one at a time:
 
 1. Pi asks to send a message.
-2. The bridge freezes the exact recipient, text and attachment bytes.
+2. The bridge freezes the exact recipient and content: message text, attachment bytes, or the poll question and every option.
 3. You review all of it in Pi. Control and invisible characters are shown as `⟨U+…⟩`, and *Cancel* is selected by default.
 4. Only after you approve does the bridge send. Each approval is single-use and expires after 120 seconds.
 
 If you decline, Pi is told the message was not sent. Without Pi's interactive terminal (print, JSON or RPC mode), sending is refused.
+
+Single-choice polls require a poll-capable bridge. If the bridge cannot prepare a poll, nothing is sent; there is no text-message fallback. Poll options must be single-line. Text, file, and voice sends remain compatible with legacy v1 bridges and extensions: `options` is absent from both the draft request and signed payload for those sends, and is an array in both for polls.
 
 ## Setup
 

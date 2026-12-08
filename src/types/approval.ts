@@ -3,16 +3,17 @@ import type { KINDS } from "../protocol.ts";
 
 export type SendKind = (typeof KINDS)[number];
 
-export type SendInput = { kind: SendKind; recipient: string; message: string; media_id: string };
+type KindOptions = { kind: "poll"; options: string[] } | { kind: Exclude<SendKind, "poll">; options?: never };
+
+export type SendInput = KindOptions & { recipient: string; message: string; media_id: string };
 
 export type AttachmentView = { id: string; name: string; mime: string; size: number; sha256: string };
 
-export type ApprovalPayload = {
+export type ApprovalPayload = KindOptions & {
   version: 1;
   draft_id: string;
   recipient_jid: string;
   message: string;
-  kind: SendKind;
   attachment: AttachmentView | null;
   expires_at: number;
 };

@@ -12,6 +12,7 @@ export function keyFromSeed(seedHex: string): KeyObject {
 type Fixture = {
   now: number;
   public_key_b64: string;
+  input: { kind: "file"; recipient: string; message: string; media_id: string };
   approver_id: string;
   media_b64: string;
   draft_id: string;
@@ -57,4 +58,8 @@ export function textPayload(overrides: Record<string, unknown> = {}) {
     expires_at: 2_000_000_000,
     ...overrides,
   };
+}
+
+export function pollPayload(overrides: Record<string, unknown> = {}) {
+  return textPayload({ kind: "poll", message: "Which one?", options: ["Yes", "No"], ...overrides });
 }
