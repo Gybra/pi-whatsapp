@@ -39,6 +39,12 @@ const NOT_SET_UP = "WhatsApp is not set up in Pi yet: the user can run /whatsapp
 const BRIDGE_CONFLICT =
   "pi-messaging-bridge is installed: remove pi-whatsapp (pi remove npm:pi-whatsapp), restart Pi, and manage WhatsApp from /messaging instead (any existing bridge is reused).";
 
+function isMessagingBridgeCommand(command: { name: string; source?: string; sourceInfo?: { path?: string; source?: string; baseDir?: string } }): boolean {
+  if (command.source !== "extension" || !/^messaging(?::[1-9]\d*)?$/.test(command.name)) return false;
+  const where = [command.sourceInfo?.source, command.sourceInfo?.baseDir, command.sourceInfo?.path].filter(Boolean).join("\n");
+  return /(?:^|[/\\:@])pi-messaging-bridge(?:$|[/\\@#]|\.git(?:$|#))/.test(where);
+}
+
 export function setup(pi: ExtensionAPI, deps: Deps): void {
   // One approval key per Pi process: it survives /new and /resume, and is
   // destroyed (and its bridge trust revoked) when Pi quits or reloads.
@@ -51,7 +57,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
 
   const bridgePath = async () => (await loadConfig(configPath(deps.agentDir)).catch(() => null))?.bridgePath;
   // pi-messaging-bridge yields WhatsApp to pi-whatsapp when both are loaded, so keep working here and warn instead of deadlocking.
-  const hasMessagingBridge = () => pi.getCommands().some((c) => c.name === "messaging");
+  const hasMessagingBridge = () => pi.getCommands().some(isMessagingBridgeCommand);
 
   async function getClient(): Promise<BridgeClient> {
     client ??= await deps.connect();
