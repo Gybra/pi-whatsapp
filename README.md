@@ -50,6 +50,10 @@ The approval key exists only in the running Pi process and is never written to d
 
 To send a file, ask Pi to copy it into the bridge's `outbox` folder and send it; every file is reviewed before it is sent. Received files that Pi downloads, such as voice messages, are saved in the bridge's `downloads` folder, where Pi can open them for you. Both folders are in the bridge's data directory, shown by `whatsapp-mcp status`.
 
+## If you use pi-messaging-bridge
+
+[pi-messaging-bridge](https://github.com/Gybra/pi-messaging-bridge) manages WhatsApp, Telegram, Gmail and Asana in one package with the same bridge and approval, so do not install both on one machine. If both are installed, `pi-messaging-bridge` leaves WhatsApp to `pi-whatsapp` so an existing setup keeps working, while `pi-whatsapp` warns on startup and blocks `/whatsapp-setup`. To switch without re-linking, remove `pi-whatsapp` (`pi remove npm:pi-whatsapp`), restart Pi and connect the `default` account in `/messaging`: it offers to reuse the bridge `pi-whatsapp` installed.
+
 ## Uninstall
 
 Run `/whatsapp-uninstall` in Pi. It shows what it will remove and asks before changing anything. Then it:
