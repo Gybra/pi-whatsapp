@@ -36,6 +36,8 @@ export default function (pi: ExtensionAPI): void {
 
 const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 const NOT_SET_UP = "WhatsApp is not set up in Pi yet: the user can run /whatsapp-setup. Nothing was sent.";
+const BRIDGE_CONFLICT =
+  "pi-messaging-bridge is installed: remove pi-whatsapp (pi remove npm:pi-whatsapp), restart Pi, and manage WhatsApp from /messaging instead (any existing bridge is reused).";
 
 export function setup(pi: ExtensionAPI, deps: Deps): void {
   // One approval key per Pi process: it survives /new and /resume, and is
@@ -48,6 +50,8 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   const guardPaths = { dataDir: deps.dataDir(), installDir, configFile: configPath(deps.agentDir) };
 
   const bridgePath = async () => (await loadConfig(configPath(deps.agentDir)).catch(() => null))?.bridgePath;
+  // pi-messaging-bridge yields WhatsApp to pi-whatsapp when both are loaded, so keep working here and warn instead of deadlocking.
+  const hasMessagingBridge = () => pi.getCommands().some((c) => c.name === "messaging");
 
   async function getClient(): Promise<BridgeClient> {
     client ??= await deps.connect();
@@ -100,6 +104,12 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
 
   pi.on("session_start", async (_event, ctx) => {
     signer ??= deps.createSigner();
+    if (hasMessagingBridge()) {
+      ctx.ui.notify(
+        "pi-messaging-bridge is also installed, so it leaves WhatsApp to pi-whatsapp. Remove pi-whatsapp (pi remove npm:pi-whatsapp) and restart Pi to manage WhatsApp from /messaging — any existing bridge is reused.",
+        "warning",
+      );
+    }
     try {
       const config = await loadConfig(configPath(deps.agentDir));
       if (config) await registerBridge(ctx, config.bridgePath);
@@ -173,6 +183,7 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   pi.registerCommand("whatsapp-setup", {
     description: "Set up WhatsApp for Pi: install the bridge, link your phone and start it",
     handler: async (args, ctx) => {
+      if (hasMessagingBridge()) return ctx.ui.notify(BRIDGE_CONFLICT, "warning");
       if (!interactive(ctx)) return ctx.ui.notify("WhatsApp setup needs Pi's interactive terminal.", "error");
       try {
         const path = await chooseBridge(ctx, args.trim());
