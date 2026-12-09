@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext, type ToolCallEventResult } from "@earendil-works/pi-coding-agent";
 import { createApprovalController, createSessionSigner, isOutgoingWhatsAppCall } from "../src/approval.ts";
 import { bridgeStatus, pairPi, runBridgeCommand, startLink } from "../src/bridge-cli.ts";
@@ -36,13 +36,32 @@ export default function (pi: ExtensionAPI): void {
 
 const interactive = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI;
 const NOT_SET_UP = "WhatsApp is not set up in Pi yet: the user can run /whatsapp-setup. Nothing was sent.";
-const BRIDGE_CONFLICT =
-  "pi-messaging-bridge is installed: remove pi-whatsapp (pi remove npm:pi-whatsapp), restart Pi, and manage WhatsApp from /messaging instead (any existing bridge is reused).";
+
+function packageNameAt(dir: string): string | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name?: unknown };
+    return typeof raw.name === "string" ? raw.name : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function isMessagingBridgeCommand(command: { name: string; source?: string; sourceInfo?: { path?: string; source?: string; baseDir?: string } }): boolean {
   if (command.source !== "extension" || !/^messaging(?::[1-9]\d*)?$/.test(command.name)) return false;
-  const where = [command.sourceInfo?.source, command.sourceInfo?.baseDir, command.sourceInfo?.path].filter(Boolean).join("\n");
-  return /(?:^|[/\\:@])pi-messaging-bridge(?:$|[/\\@#]|\.git(?:$|#))/.test(where);
+  const info = command.sourceInfo;
+  if (!info) return false;
+  // For npm packages, trust only the exact package specifier (never ancestor folders in path).
+  if (info.source?.startsWith("npm:")) return /^npm:pi-messaging-bridge(?:@|$)/.test(info.source);
+  const path = info.path;
+  let root = info.baseDir;
+  if (root && path) {
+    const rel = relative(root, path).split(sep);
+    if (rel[0] === ".." || rel.includes(".pi") || rel.includes("node_modules")) return false;
+  } else if (!root && path) {
+    const parent = dirname(path);
+    root = basename(parent) === "extensions" && basename(dirname(parent)) !== ".pi" ? dirname(parent) : parent;
+  }
+  return root ? packageNameAt(root) === "pi-messaging-bridge" : false;
 }
 
 export function setup(pi: ExtensionAPI, deps: Deps): void {
@@ -57,7 +76,10 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
 
   const bridgePath = async () => (await loadConfig(configPath(deps.agentDir)).catch(() => null))?.bridgePath;
   // pi-messaging-bridge yields WhatsApp to pi-whatsapp when both are loaded, so keep working here and warn instead of deadlocking.
-  const hasMessagingBridge = () => pi.getCommands().some(isMessagingBridgeCommand);
+  const messagingBridgeCommand = () => {
+    const match = pi.getCommands().find(isMessagingBridgeCommand);
+    return match ? `/${match.name}` : undefined;
+  };
 
   async function getClient(): Promise<BridgeClient> {
     client ??= await deps.connect();
@@ -110,9 +132,10 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
 
   pi.on("session_start", async (_event, ctx) => {
     signer ??= deps.createSigner();
-    if (hasMessagingBridge()) {
+    const bridgeCommand = messagingBridgeCommand();
+    if (bridgeCommand) {
       ctx.ui.notify(
-        "pi-messaging-bridge is also installed, so it leaves WhatsApp to pi-whatsapp. Remove pi-whatsapp (pi remove npm:pi-whatsapp) and restart Pi to manage WhatsApp from /messaging — any existing bridge is reused.",
+        `pi-messaging-bridge is also installed, so it leaves WhatsApp to pi-whatsapp. Remove pi-whatsapp (pi remove npm:pi-whatsapp) and restart Pi to manage WhatsApp from ${bridgeCommand} — any existing bridge is reused.`,
         "warning",
       );
     }
@@ -189,7 +212,13 @@ export function setup(pi: ExtensionAPI, deps: Deps): void {
   pi.registerCommand("whatsapp-setup", {
     description: "Set up WhatsApp for Pi: install the bridge, link your phone and start it",
     handler: async (args, ctx) => {
-      if (hasMessagingBridge()) return ctx.ui.notify(BRIDGE_CONFLICT, "warning");
+      const bridgeCommand = messagingBridgeCommand();
+      if (bridgeCommand) {
+        return ctx.ui.notify(
+          `pi-messaging-bridge is installed: remove pi-whatsapp (pi remove npm:pi-whatsapp), restart Pi, and manage WhatsApp from ${bridgeCommand} instead (any existing bridge is reused).`,
+          "warning",
+        );
+      }
       if (!interactive(ctx)) return ctx.ui.notify("WhatsApp setup needs Pi's interactive terminal.", "error");
       try {
         const path = await chooseBridge(ctx, args.trim());
