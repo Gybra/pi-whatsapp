@@ -87,3 +87,55 @@ test("a redirection or a spaced directory cannot hide a protected path", () => {
   }
   assert.equal(call("bash", { command: `cp report.pdf '${root}/whatsapp-mcp/outbox/a b.pdf' > /tmp/log` }), undefined);
 });
+
+test(".. near the bridge folder is blocked however the command is quoted or split", () => {
+  for (const command of [
+    "grep -R . ~/.local/share/../share/whatsapp-mcp /../dev/null",
+    "cat ~/.local/share/x/../whatsapp-mcp/session.json",
+    "cat '/Users/ada/Library/Application Support/a b/../whatsapp-mcp/session.json'",
+    "grep -R . \\\" ~/.local/share/x/../whatsapp-mcp ; /../tmp \\\"",
+    "bash -c 'cat ~/.local/share/../share/whatsapp-mcp/session.json; echo /../../tmp'",
+    "cat ~/.local/bin/../share/whatsapp-mcp/session.json",
+    "cat /Users/ada/Library/Application\\ Support/a\\ b/../whatsapp-mcp/session.json /../../x",
+  ]) {
+    assert.ok(call("bash", { command }), command);
+  }
+  assert.equal(call("bash", { command: "ls ~/.local/share/x /../tmp" }), undefined);
+  assert.equal(call("bash", { command: "cd ../whatsapp-mcp && go test ./..." }), undefined, "working on the bridge's source stays possible");
+});
+
+test("bridge commands that set up, link, import or uninstall are blocked, also for named instances", () => {
+  for (const command of [
+    "/usr/local/bin/whatsapp-mcp --instance work uninstall",
+    "whatsapp-mcp uninstall --purge --yes",
+    "whatsapp-mcp link",
+    "whatsapp-mcp --instance work setup",
+    "whatsapp-mcp import /tmp/old",
+  ]) {
+    assert.ok(call("bash", { command }), command);
+  }
+  assert.equal(call("bash", { command: "whatsapp-mcp --instance work status --json" }), undefined);
+});
+
+test("protected bridge commands are recognised with quotes, as the shell reads them", () => {
+  for (const command of [
+    "whatsapp-mcp 'uninstall'",
+    "whatsapp-mcp \"link\"",
+    "whats'app-mcp' --instance work 'setup'",
+  ]) {
+    assert.ok(call("bash", { command }), command);
+  }
+  assert.equal(call("bash", { command: "whatsapp-mcp 'status' --json" }), undefined);
+});
+
+test("Windows spellings with environment variables and .. are blocked", () => {
+  assert.ok(call("powershell", { command: "Get-Content $env:LOCALAPPDATA\\Temp\\..\\whatsapp-mcp\\session.json" }));
+  assert.ok(call("bash", { command: "cat %LOCALAPPDATA%/Temp/../whatsapp-mcp/session.json" }));
+});
+
+test("quotes or backslashes inside a path or command do not hide it", () => {
+  assert.ok(call("bash", { command: "cat ~/.local/sh'a're/whatsapp-mcp/session.json" }));
+  assert.ok(call("bash", { command: 'cat "$HOME/.local/share/"whatsapp-mcp/session.json' }));
+  assert.ok(call("bash", { command: "whatsapp-mcp \\uninstall" }));
+  assert.equal(call("bash", { command: "cp report.pdf '/Users/ada/Library/Application Support/whatsapp-mcp/outbox/a b.pdf'" }), undefined);
+});
